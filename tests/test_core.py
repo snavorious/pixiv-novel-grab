@@ -1,3 +1,6 @@
+import os
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir))
 import json
 
 import novelcore as N
@@ -141,3 +144,10 @@ def test_session_cookie_env_used(monkeypatch):
     assert N._session_headers() == {"Cookie": "PHPSESSID=abc123"}
     monkeypatch.delenv("PIXIV_SESSION_COOKIE")
     assert N._session_headers() == {}
+
+
+def test_rate_limit_not_marked_not_found(monkeypatch):
+    monkeypatch.setattr(N, "http_get",
+                        lambda url, warc=None, log=print, extra_headers=None: (429, {}, b"rate limit"))
+    res = N.archive_novel("100", delay=0)
+    assert res["status"] == "rate_limited"
