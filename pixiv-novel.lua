@@ -1,0 +1,238 @@
+local urlparse = require("socket.url")
+local http = require("socket.http")
+local https = require("ssl.https")
+local cjson = require("cjson")
+
+local item_dir = os.getenv("item_dir")
+local warc_file_base = os.getenv("warc_file_base")
+local session_cookie = os.getenv("PIXIV_SESSION_COOKIE")
+local item_map_raw = os.getenv("item_map") or "{}"
+local ok_map, item_map = pcall(cjson.decode, item_map_raw)
+if not ok_map or type(item_map) ~= "table" then
+  item_map = {}
+end
+
+local item_type = nil
+local item_value = nil
+local item_name = nil
+
+local downloaded = {}
+local addedtolist = {}
+local abortgrab = false
+local killgrab = false
+local bad_items = {}
+local retry_url = false
+
+abort_item = function(item)
+  abortgrab = true
+  if not item then
+    item = item_name
+  end
+  if item and not bad_items[item] then
+    io.stdout:write("Aborting item " .. tostring(item) .. ".\n")
+    io.stdout:flush()
+    bad_items[item] = true
+  end
+end
+
+read_file = function(file)
+  if file then
+    local f = io.open(file, "rb")
+    if not f then
+      return nil
+    end
+    local data = f:read("*all")
+    f:close()
+    return data
+  end
+  return nil
+end
+
+processed = function(url)
+  return downloaded[url] or addedtolist[url] or false
+end
+
+find_item = function(url)
+  if item_map[url] then
+    local raw = item_map[url]
+    local nid = string.match(raw, "^novel:(%d+)$")
+    if nid then
+      return {["type"] = "novel", ["value"] = nid, ["raw"] = raw}
+    end
+  end
+  local nid = string.match(url, "^https?://www%.pixiv%.net/ajax/novel/(%d+)")
+  if nid then
+    return {["type"] = "novel", ["value"] = nid, ["raw"] = "novel:" .. nid}
+  end
+  return nil
+end
+
+set_item = function(url)
+  local found = find_item(url)
+  if found then
+    item_type = found["type"]
+    item_value = found["value"]
+    if found["raw"] ~= item_name then
+      abortgrab = false
+      retry_url = false
+      item_name = found["raw"]
+      print("Archiving item " .. item_name)
+    end
+  end
+end
+
+allowed = function(url, parenturl)
+  if not url or string.match(url, "^mailto:") or string.match(url, "^javascript:") then
+    return false
+  end
+  local host = string.match(url, "^https?://([^/:]+)")
+  if not host then
+    return false
+  end
+  host = string.lower(host)
+  return host == "www.pixiv.net" or host == "pixiv.net"
+      or host == "i.pximg.net" or string.match(host, "%.pximg%.net$") ~= nil
+end
+
+wget.callbacks.download_child_p = function(urlpos, parent, depth, start_url_parsed, iri, verdict, reason)
+  return false
+end
+
+local function pixiv_headers()
+  local h = {["Referer"] = "https://www.pixiv.net/"}
+  if session_cookie and session_cookie ~= "" then
+    h["Cookie"] = session_cookie
+  end
+  return h
+end
+
+wget.callbacks.get_urls = function(file, url, is_css, iri)
+  local urls = {}
+  downloaded[url] = true
+  if abortgrab then
+    return urls
+  end
+
+  if string.match(url, "^https?://www%.pixiv%.net/ajax/novel/%d+$") then
+    local raw = read_file(file)
+    if not raw or #raw == 0 then
+      return urls
+    end
+    local ok, data = pcall(cjson.decode, raw)
+    if not ok or type(data) ~= "table" or data["error"] then
+      return urls
+    end
+    local b = data["body"]
+    if type(b) ~= "table" then
+      return urls
+    end
+    local content = b["content"]
+    if type(content) ~= "string" or #content == 0 then
+      return urls
+    end
+
+    local seen = {}
+    local function queue_url(u)
+      if type(u) ~= "string" or u == "" or seen[u] or processed(u) then
+        return
+      end
+      if not string.match(u, "^https?://") then
+        return
+      end
+      seen[u] = true
+      addedtolist[u] = true
+      table.insert(urls, {url = u, headers = pixiv_headers()})
+    end
+
+    if b["coverUrl"] then
+      queue_url(b["coverUrl"])
+    end
+    if type(b["textEmbeddedImages"]) == "table" then
+      for _, entry in pairs(b["textEmbeddedImages"]) do
+        if type(entry) == "table" and type(entry["urls"]) == "table" then
+          local u = entry["urls"]["original"] or entry["urls"]["1200x1200"] or entry["urls"]["medium"]
+          if u then
+            queue_url(u)
+          end
+        end
+      end
+    end
+    if type(b["seriesNavData"]) == "table" and b["seriesNavData"]["seriesId"] then
+      queue_url("https://www.pixiv.net/ajax/novel/series/" .. tostring(b["seriesNavData"]["seriesId"]))
+    end
+  end
+
+  return urls
+end
+
+wget.callbacks.write_to_warc = function(url, http_stat)
+  local status_code = http_stat["statcode"]
+  local url_str = url["url"]
+  set_item(url_str)
+  if not item_name then
+    abort_item()
+    return false
+  end
+
+  if status_code == 404 or status_code == 410 then
+    retry_url = false
+    return false
+  end
+  if status_code == 429 or status_code >= 500 or status_code == 0 then
+    retry_url = true
+    return false
+  end
+  if status_code ~= 200 then
+    return false
+  end
+
+  if string.match(url_str, "^https?://www%.pixiv%.net/ajax/novel/%d+$") then
+    local raw = read_file(http_stat["local_file"]) or ""
+    local ok, data = pcall(cjson.decode, raw)
+    if ok and type(data) == "table" and data["error"] then
+      retry_url = false
+      return false
+    end
+  end
+
+  retry_url = false
+  return true
+end
+
+wget.callbacks.httploop_result = function(url, err, http_stat)
+  local status_code = http_stat["statcode"]
+  local url_str = url["url"]
+  if killgrab then
+    return wget.actions.ABORT
+  end
+  set_item(url_str)
+  if abortgrab then
+    return wget.actions.ABORT
+  end
+  if retry_url or status_code == 0 or status_code == 429 or status_code >= 500 then
+    retry_url = false
+    os.execute("sleep 3")
+    abort_item()
+    return wget.actions.ABORT
+  end
+  downloaded[url_str] = true
+  return wget.actions.NOTHING
+end
+
+wget.callbacks.finish = function(start_time, end_time, wall_time, numurls, total_downloaded_bytes, total_multi_items)
+  local bad_items_file = item_dir .. "/" .. warc_file_base .. "_bad-items.txt"
+  local f = io.open(bad_items_file, "w")
+  if f then
+    for k, _ in pairs(bad_items) do
+      f:write(k .. "\n")
+    end
+    f:close()
+  end
+end
+
+wget.callbacks.before_exit = function(exit_status, exit_status_string)
+  if killgrab then
+    return wget.exits.IO_FAIL
+  end
+  return exit_status
+end
