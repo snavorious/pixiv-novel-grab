@@ -77,16 +77,21 @@ processed = function(url)
 end
 
 find_item = function(url)
-  if item_map[url] then
-    local raw = item_map[url]
+  local raw = item_map[url]
+  if not raw and string.sub(url, 1, 12) == "item-name://" then
+    raw = string.sub(url, 13)
+  end
+  if raw then
     local nid = string.match(raw, "^novel:(%d+)$")
     if nid then
       return {["type"] = "novel", ["value"] = nid, ["raw"] = raw}
     end
   end
-  local nid = string.match(url, "^https?://www%.pixiv%.net/ajax/novel/(%d+)")
-  if nid then
-    return {["type"] = "novel", ["value"] = nid, ["raw"] = "novel:" .. nid}
+  if not item_name then
+    local nid = string.match(url, "^https?://www%.pixiv%.net/ajax/novel/(%d+)")
+    if nid then
+      return {["type"] = "novel", ["value"] = nid, ["raw"] = "novel:" .. nid}
+    end
   end
   return nil
 end
@@ -154,6 +159,12 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
     local content = b["content"]
     if type(content) ~= "string" or #content == 0 then
       return urls
+    end
+
+    extract_outlinks(b["description"])
+    extract_outlinks(content)
+    for pid in string.gmatch(content, "%[pixivimage:(%d+)%]") do
+      discovered_outlinks["https://www.pixiv.net/artworks/" .. pid] = true
     end
 
     local seen = {}
