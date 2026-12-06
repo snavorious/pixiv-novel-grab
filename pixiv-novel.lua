@@ -95,11 +95,10 @@ find_item = function(url)
       return {["type"] = "novel", ["value"] = nid, ["raw"] = raw}
     end
   end
-  if not item_name then
-    local nid = string.match(url, "^https?://www%.pixiv%.net/ajax/novel/(%d+)")
-    if nid then
-      return {["type"] = "novel", ["value"] = nid, ["raw"] = "novel:" .. nid}
-    end
+  -- See newsmth: redirect attribution must run for every URL in a batch.
+  local nid = string.match(url, "^https?://[%w%-%.]*pixiv%.net/ajax/novel/(%d+)")
+  if nid then
+    return {["type"] = "novel", ["value"] = nid, ["raw"] = "novel:" .. nid}
   end
   return nil
 end
