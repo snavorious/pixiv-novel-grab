@@ -160,7 +160,7 @@ wget.callbacks.get_urls = function(file, url, is_css, iri)
     return urls
   end
 
-  if string.match(url, "^https?://www%.pixiv%.net/ajax/novel/%d+$") then
+  if string.match(url, "^https?://[%w%-%.]*pixiv%.net/ajax/novel/%d+$") then
     local raw = read_file(file)
     if not raw or #raw == 0 then
       return urls
@@ -244,7 +244,7 @@ wget.callbacks.write_to_warc = function(url, http_stat)
     return false
   end
 
-  if string.match(url_str, "^https?://www%.pixiv%.net/ajax/novel/%d+$") then
+  if string.match(url_str, "^https?://[%w%-%.]*pixiv%.net/ajax/novel/%d+$") then
     local raw = read_file(http_stat["local_file"]) or ""
     local ok, data = pcall(cjson.decode, raw)
     if ok and type(data) == "table" and data["error"] then
